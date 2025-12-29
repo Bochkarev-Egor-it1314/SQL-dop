@@ -1,0 +1,274 @@
+-- Скрипт 1
+-- Очистка
+DROP TABLE IF EXISTS shipment_orders CASCADE;
+DROP TABLE IF EXISTS suppliers CASCADE;
+DROP TABLE IF EXISTS warehouses CASCADE;
+DROP TABLE IF EXISTS regions CASCADE;
+
+-- 1. Таблица регионов — 100 строк
+CREATE TABLE regions (
+    region_id SERIAL PRIMARY KEY,
+    name VARCHAR(100) NOT NULL,
+    country VARCHAR(50) DEFAULT 'Россия',
+    population INT,
+    logistics_hub BOOLEAN DEFAULT FALSE, -- является ли логистическим узлом
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+COMMENT ON TABLE regions IS 'Регионы — первый уровень логистической иерархии (регионы / страны)';
+
+-- 2. Таблица складов — 10 000 строк
+CREATE TABLE warehouses (
+    warehouse_id SERIAL PRIMARY KEY,
+    name VARCHAR(100) NOT NULL,
+    address VARCHAR(200),
+    phone VARCHAR(20),
+    email VARCHAR(100),
+    region_id INT NOT NULL,
+    warehouse_type VARCHAR(20) CHECK (warehouse_type IN ('distribution', 'transit', 'storage', 'cold_chain')),
+    capacity_tons DECIMAL(10,2), -- вместимость в тоннах
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (region_id) REFERENCES regions(region_id) ON DELETE CASCADE
+);
+COMMENT ON TABLE warehouses IS 'Склады — второй уровень: распределительные, транзитные и др.';
+
+-- 3. Таблица поставщиков — 1 000 000 строк
+CREATE TABLE suppliers (
+    supplier_id SERIAL PRIMARY KEY,
+    company_name VARCHAR(100) NOT NULL,
+    contact_person VARCHAR(100),
+    email VARCHAR(100),
+    phone VARCHAR(20),
+    registration_date DATE,
+    warehouse_id INT NOT NULL,
+    supplier_tier INT CHECK (supplier_tier IN (1, 2, 3)), -- 1 — ключевой, 2 — региональный, 3 — резервный
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (warehouse_id) REFERENCES warehouses(warehouse_id) ON DELETE CASCADE
+);
+COMMENT ON TABLE suppliers IS 'Поставщики — третий уровень: компании, поставляющие товары на склады';
+
+-- 4. Таблица заказов на поставку — до 1 млрд строк (виртуально)
+CREATE TABLE shipment_orders (
+    order_id BIGSERIAL PRIMARY KEY,
+    order_date TIMESTAMP NOT NULL,
+    quantity DECIMAL(12,3) NOT NULL, -- объем поставки
+    unit VARCHAR(10) DEFAULT 'tons', -- тонны, паллеты и т.д.
+    status VARCHAR(20) CHECK (status IN ('created', 'confirmed', 'in_transit', 'delivered', 'cancelled', 'delayed')),
+    delivery_rating INT CHECK (delivery_rating >= 1 AND delivery_rating <= 5), -- оценка поставки
+    supplier_id INT NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (supplier_id) REFERENCES suppliers(supplier_id) ON DELETE CASCADE
+);
+COMMENT ON TABLE shipment_orders IS 'Заказы на поставку — четвёртый уровень: факты поставок от поставщиков';
+
+-- Индексы для оптимизации JOIN и фильтрации
+CREATE INDEX idx_warehouses_region_id ON warehouses(region_id);
+CREATE INDEX idx_suppliers_warehouse_id ON suppliers(warehouse_id);
+CREATE INDEX idx_shipment_orders_supplier_id ON shipment_orders(supplier_id);
+CREATE INDEX idx_shipment_orders_order_date ON shipment_orders(order_date);
+
+SET synchronous_commit = OFF;
+SET maintenance_work_mem = '1GB';
+
+-- Скрипт 2
+-- 1.1 Вставляем 100 регионов
+INSERT INTO regions (name, country, population, logistics_hub)
+SELECT 
+    city_name,
+    'Россия',
+    (random() * 2000000 + 500000)::INT,
+    (random() < 0.2) -- ~20% — логистические хабы
+FROM (VALUES
+    ('Москва'), ('Санкт-Петербург'), ('Новосибирск'), ('Екатеринбург'), ('Казань'),
+    ('Нижний Новгород'), ('Челябинск'), ('Самара'), ('Омск'), ('Ростов-на-Дону'),
+    ('Уфа'), ('Красноярск'), ('Пермь'), ('Воронеж'), ('Волгоград'),
+    ('Краснодар'), ('Саратов'), ('Тюмень'), ('Тольятти'), ('Ижевск'),
+    ('Барнаул'), ('Ульяновск'), ('Иркутск'), ('Хабаровск'), ('Ярославль'),
+    ('Владивосток'), ('Махачкала'), ('Томск'), ('Оренбург'), ('Кемерово'),
+    ('Новокузнецк'), ('Рязань'), ('Астрахань'), ('Набережные Челны'), ('Пенза'),
+    ('Киров'), ('Липецк'), ('Чебоксары'), ('Тула'), ('Калининград'),
+    ('Балашиха'), ('Курск'), ('Севастополь'), ('Ставрополь'), ('Сочи'),
+    ('Магнитогорск'), ('Тверь'), ('Иваново'), ('Брянск'), ('Белгород'),
+    ('Сургут'), ('Владимир'), ('Нижний Тагил'), ('Архангельск'), ('Чита'),
+    ('Калуга'), ('Смоленск'), ('Волжский'), ('Саранск'), ('Череповец'),
+    ('Вологда'), ('Орёл'), ('Курган'), ('Мурманск'), ('Тамбов'),
+    ('Петрозаводск'), ('Нижневартовск'), ('Кострома'), ('Новороссийск'), ('Йошкар-Ола'),
+    ('Химки'), ('Таганрог'), ('Сыктывкар'), ('Нальчик'), ('Шахты'),
+    ('Братск'), ('Дзержинск'), ('Орск'), ('Энгельс'), ('Ангарск'),
+    ('Королёв'), ('Великий Новгород'), ('Мытищи'), ('Псков'), ('Люберцы'),
+    ('Бийск'), ('Прокопьевск'), ('Южно-Сахалинск'), ('Балаково'), ('Рыбинск'),
+    ('Армавир'), ('Подольск'), ('Красногорск'), ('Северодвинск'), ('Петропавловск-Камчатский'),
+    ('Сергиев Посад'), ('Новочеркасск'), ('Зеленоград'), ('Миасс'), ('Кисловодск')
+) AS cities(city_name);
+
+-- Проверка
+SELECT 'regions' as table, COUNT(*) as rows FROM regions;
+
+-- 1.2 Вставляем 10 000 складов
+INSERT INTO warehouses (name, address, phone, email, region_id, warehouse_type, capacity_tons)
+SELECT 
+    'Склад ' || 
+    (ARRAY['DistrHub', 'TransitPoint', 'ColdChain', 'BulkStorage', 'UrbanDC'])[(s % 5) + 1] || 
+    ' ' || r.name || '-' || s,
+    r.name || ', ул. ' || 
+    (ARRAY['Промышленная', 'Логистическая', 'Транспортная', 'Складская', 'Центральная'])[(s % 5) + 1] || 
+    ', д. ' || (s % 200 + 1),
+    '+7' || (9000000000 + (r.region_id * 1000000) + s)::TEXT,
+    'wh' || s || '_' || r.region_id || '@logistics.com',
+    r.region_id,
+    (ARRAY['distribution', 'transit', 'storage', 'cold_chain'])[(s % 4) + 1],
+    (random() * 5000 + 500)::DECIMAL(10,2)
+FROM regions r
+CROSS JOIN generate_series(1, 100) as s;
+
+SELECT 'warehouses' as table, COUNT(*) as rows FROM warehouses;
+
+-- 1.3 Вставляем 1 000 000 поставщиков
+INSERT INTO suppliers (company_name, contact_person, email, phone, registration_date, warehouse_id, supplier_tier)
+SELECT 
+    'Поставщик ' || 
+    (ARRAY['АгроТрейд', 'МеталлПром', 'ХимЛогистик', 'ФудСервис', 'ТехноПоставка', 
+           'Авто комплект', 'ЭнергоСнаб', 'ПластикГрупп', 'ТекстильИмпорт', 'ЭлектроСбыт'])[(i % 10) + 1] || 
+    '-' || (s.warehouse_id * 100 + i),
+    first_names[(i % 40) + 1] || ' ' || last_names[(i % 50) + 1],
+    'supplier' || (s.warehouse_id * 100 + i) || '@biz.ru',
+    '+7' || (9000000000 + (s.warehouse_id * 1000) + i)::TEXT,
+    DATE '2018-01-01' + (random() * 2500)::INT,
+    s.warehouse_id,
+    CASE 
+        WHEN i % 10 = 0 THEN 1
+        WHEN i % 4 = 0 THEN 2
+        ELSE 3
+    END
+FROM 
+    warehouses s
+CROSS JOIN generate_series(1, 100) as i,
+    (VALUES (ARRAY[
+        'Иван', 'Алексей', 'Дмитрий', 'Сергей', 'Андрей', 'Роман', 'Максим', 'Никита', 'Евгений', 'Павел',
+        'Константин', 'Владимир', 'Артём', 'Игорь', 'Олег', 'Виктор', 'Борис', 'Станислав', 'Леонид', 'Григорий',
+        'Анатолий', 'Юрий', 'Валентин', 'Валерий', 'Тимофей', 'Марк', 'Арсений', 'Фёдор', 'Матвей', 'Даниил',
+        'Владислав', 'Егор', 'Илья', 'Глеб', 'Ярослав', 'Влад', 'Савелий', 'Мирослав', 'Захар', 'Арсений'
+    ])) AS first_names_array(first_names),
+    (VALUES (ARRAY[
+        'Смирнов', 'Кузнецов', 'Попов', 'Васильев', 'Петров', 'Соколов', 'Михайлов', 'Новиков', 'Фёдоров', 'Морозов',
+        'Волков', 'Алексеев', 'Лебедев', 'Семёнов', 'Егоров', 'Павлов', 'Козлов', 'Степанов', 'Николаев', 'Орлов',
+        'Андреев', 'Макаров', 'Никитин', 'Захаров', 'Зайцев', 'Соловьёв', 'Борисов', 'Яковлев', 'Григорьев', 'Романов',
+        'Воробьёв', 'Сергеев', 'Кириллов', 'Антонов', 'Тихонов', 'Назаров', 'Савельев', 'Жуков', 'Фролов', 'Комаров'
+    ])) AS last_names_array(last_names);
+
+SELECT 'suppliers' as table, COUNT(*) as rows FROM suppliers;
+
+-- 2.1 Функция генерации виртуальных заказов на поставку
+CREATE OR REPLACE FUNCTION generate_shipment_orders_on_fly(
+    supplier_id_from INT DEFAULT 1,
+    supplier_id_to INT DEFAULT 1000000,
+    orders_per_supplier INT DEFAULT 1000
+)
+RETURNS TABLE (
+    order_id BIGINT,
+    order_date TIMESTAMP,
+    quantity DECIMAL(12,3),
+    unit TEXT,
+    status TEXT,
+    delivery_rating INT,
+    supplier_id INT
+) AS $$
+BEGIN
+    RETURN QUERY
+    SELECT 
+        ((s.supplier_id - 1)::BIGINT * orders_per_supplier + o.order_num) AS order_id,
+        TIMESTAMP '2020-01-01' + 
+            ((s.supplier_id * 31 + o.order_num * 7) % (365*5)) * INTERVAL '1 day' +
+            ((s.supplier_id * 17 + o.order_num * 3) % 86400) * INTERVAL '1 second',
+        (10.0 + (s.supplier_id % 100) * 1.5 + (o.order_num % 50) * 0.8)::DECIMAL(12,3),
+        'tons',
+        CASE (s.supplier_id + o.order_num) % 6
+            WHEN 0 THEN 'created'
+            WHEN 1 THEN 'confirmed'
+            WHEN 2 THEN 'in_transit'
+            WHEN 3 THEN 'delivered'
+            WHEN 4 THEN 'delayed'
+            ELSE 'cancelled'
+        END,
+        CASE 
+            WHEN s.supplier_id % 10 = 0 THEN 5  
+            WHEN s.supplier_id % 20 = 0 THEN 1  
+            WHEN s.supplier_id % 4 = 0 THEN 4   
+            WHEN s.supplier_id % 3 = 0 THEN 3   
+            ELSE 2                              
+        END,
+        s.supplier_id
+    FROM suppliers s
+    CROSS JOIN generate_series(1, orders_per_supplier) AS o(order_num)
+    WHERE s.supplier_id BETWEEN supplier_id_from AND supplier_id_to;
+END;
+$$ LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE;
+
+COMMENT ON FUNCTION generate_shipment_orders_on_fly IS 'Генерирует 1 млрд виртуальных заказов на поставку';
+
+-- 2.2 VIEW
+CREATE OR REPLACE VIEW virtual_shipment_orders AS
+SELECT * FROM generate_shipment_orders_on_fly(1, 1000000, 1000);
+
+-- 2.3 Реальные заказы (100 000 строк)
+INSERT INTO shipment_orders (order_date, quantity, unit, status, delivery_rating, supplier_id)
+SELECT 
+    TIMESTAMP '2020-01-01' + (random() * (365*5*24*60*60))::INT * INTERVAL '1 second',
+    (random() * 990 + 10)::DECIMAL(12,3),
+    'tons',
+    (ARRAY['created', 'confirmed', 'in_transit', 'delivered', 'cancelled', 'delayed'])[(random() * 6)::INT + 1],
+    CASE 
+        WHEN random() < 0.1 THEN 1
+        WHEN random() < 0.3 THEN 2
+        WHEN random() < 0.6 THEN 3
+        WHEN random() < 0.9 THEN 4
+        ELSE 5
+    END,
+    s.supplier_id
+FROM suppliers s
+CROSS JOIN generate_series(1, 100) AS order_num
+WHERE s.supplier_id <= 1000;
+
+-- Возврат настроек
+SET synchronous_commit = ON;
+
+-- Итоги
+SELECT 'regions' as table, COUNT(*) as rows FROM regions
+UNION ALL SELECT 'warehouses', COUNT(*) FROM warehouses
+UNION ALL SELECT 'suppliers', COUNT(*) FROM suppliers
+UNION ALL SELECT 'shipment_orders (real)', COUNT(*) FROM shipment_orders;
+
+-- Скрипт 3
+-- Проверка связей
+SELECT 'Все поставщики привязаны к складам' as проверка,
+    NOT EXISTS (SELECT 1 FROM suppliers s LEFT JOIN warehouses w ON s.warehouse_id = w.warehouse_id WHERE w.warehouse_id IS NULL)
+UNION ALL
+SELECT 'Все склады привязаны к регионам',
+    NOT EXISTS (SELECT 1 FROM warehouses w LEFT JOIN regions r ON w.region_id = r.region_id WHERE r.region_id IS NULL)
+UNION ALL
+SELECT 'Все заказы привязаны к поставщикам',
+    NOT EXISTS (SELECT 1 FROM shipment_orders o LEFT JOIN suppliers s ON o.supplier_id = s.supplier_id WHERE s.supplier_id IS NULL);
+
+-- Пример JOIN-запроса: эффективность поставок по складам
+SELECT 
+    r.name AS регион,
+    w.name AS склад,
+    w.warehouse_type AS тип_склада,
+    COUNT(o.order_id) AS поставок,
+    ROUND(AVG(o.quantity), 2) AS средний_объем_поставки,
+    ROUND(AVG(o.delivery_rating), 2) AS средняя_оценка
+FROM shipment_orders o
+JOIN suppliers s ON o.supplier_id = s.supplier_id
+JOIN warehouses w ON s.warehouse_id = w.warehouse_id
+JOIN regions r ON w.region_id = r.region_id
+GROUP BY r.name, w.name, w.warehouse_type
+ORDER BY поставок DESC
+LIMIT 100;
+
+-- Распределение поставок по статусам
+SELECT 
+    status,
+    COUNT(*) AS количество,
+    ROUND(AVG(delivery_rating), 2) AS средняя_оценка
+FROM shipment_orders
+GROUP BY status
+ORDER BY количество DESC;
